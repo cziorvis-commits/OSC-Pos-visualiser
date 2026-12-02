@@ -136,6 +136,66 @@ $('floorSave').addEventListener('click', async () => {
   }
 });
 
+// ---- Settings: the port each input listens on, and the PSN multicast group ----
+const settingsPanel = $('settingsPanel');
+const netForm = () => ({
+  oscPort: Number($('setOscPort').value),
+  psn: { group: $('setPsnGroup').value.trim(), port: Number($('setPsnPort').value) },
+  freed: { port: Number($('setFreedPort').value) },
+});
+const netSaved = () => ({
+  oscPort: config.oscPort,
+  psn: { group: config.psn?.group, port: config.psn?.port },
+  freed: { port: config.freed?.port },
+});
+const settingsDirty = () => JSON.stringify(netForm()) !== JSON.stringify(netSaved());
+
+function setSettingsState(text, cls = '') {
+  $('settingsState').textContent = text;
+  $('settingsState').className = cls;
+}
+
+function markSettings() {
+  const dirty = settingsDirty();
+  setSettingsState(dirty ? 'Unsaved changes' : 'Saved', dirty ? 'dirty' : '');
+  $('settingsSave').disabled = !dirty;
+  $('settingsRevert').disabled = !dirty;
+}
+
+function fillSettings() {
+  const n = netSaved();
+  $('setOscPort').value = n.oscPort ?? '';
+  $('setPsnGroup').value = n.psn.group ?? '';
+  $('setPsnPort').value = n.psn.port ?? '';
+  $('setFreedPort').value = n.freed.port ?? '';
+  markSettings();
+}
+
+$('toggleSettings').addEventListener('click', (e) => {
+  settingsPanel.hidden = !settingsPanel.hidden;
+  e.currentTarget.classList.toggle('active', !settingsPanel.hidden);
+  if (!settingsPanel.hidden) fillSettings();
+});
+for (const id of ['setOscPort', 'setPsnGroup', 'setPsnPort', 'setFreedPort']) {
+  $(id).addEventListener('input', markSettings);
+  $(id).addEventListener('keydown', (e) => e.key === 'Enter' && !$('settingsSave').disabled && $('settingsSave').click());
+}
+$('settingsRevert').addEventListener('click', fillSettings);
+
+$('settingsSave').addEventListener('click', async () => {
+  setSettingsState('Saving…');
+  try {
+    const res = await fetch('network', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(netForm()) });
+    if (!res.ok) throw new Error(await res.text());
+    const net = await res.json();
+    config = { ...config, ...net }; // the bridge also broadcasts it to every page
+    fillSettings();
+    showInputs();
+  } catch (err) {
+    setSettingsState(`Not saved: ${err.message}`, 'error');
+  }
+});
+
 // ---- Inputs: switch OSC / PSN / FreeD on and off, and show what each is receiving ----
 let inputStatus = {};
 const inputError = {}; // kind -> why the last switch failed, until the next one
@@ -220,7 +280,9 @@ function connect() {
       const stageChanged = JSON.stringify(msg.config.stage) !== JSON.stringify(config.stage);
       const draft = view.getFloor();
       const keepDraft = !floorPanel.hidden && !sameFloor(draft, savedFloor());
+      const keepNet = !settingsPanel.hidden && settingsDirty();
       config = msg.config;
+      if (!settingsPanel.hidden) keepNet ? markSettings() : fillSettings();
       if (stageChanged) {
         view.setStage(keepDraft ? { ...config.stage, ...draft } : config.stage);
         if (shapeChanged && !keepDraft) view.resetView();

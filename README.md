@@ -73,7 +73,7 @@ Positions are used as sent: Kratos sends z as height, which already matches the 
 
 ### FreeD
 
-The bridge listens for FreeD on UDP port **40000** (`freed.port` in config.json; changing it needs a restart).
+The bridge listens for FreeD on UDP port **40000** (`freed.port` in config.json, or the gear button's **Settings**).
 Point the camera tracking system's FreeD output at the laptop's IP on that port.
 Each D1 message (position and orientation) becomes the address `/freed/<camera id>/pos` and the id `freed:<camera id>`.
 Its arguments are x, y and z in metres, then pan, tilt and roll in degrees, then the raw zoom and focus values;
@@ -106,10 +106,10 @@ Changes take effect live, with no restart needed.
 
 | Key | Meaning |
 | --- | --- |
-| `oscPort` / `httpPort` | UDP listen port / web UI port |
+| `oscPort` / `httpPort` | UDP listen port / web UI port. Set `oscPort` in **Settings** (gear, top right); `httpPort` needs a restart |
 | `inputs` | Which protocols feed the view: `{ "osc": true, "psn": true, "freed": true }`. Set with the input toggles (see below) |
-| `psn` | Multicast `group` and `port` for PSN input. Changes here need a restart |
-| `freed` | UDP `port` for FreeD input (default 40000). Changes here need a restart |
+| `psn` | Multicast `group` and `port` for PSN input. Set in **Settings** |
+| `freed` | UDP `port` for FreeD input (default 40000). Set in **Settings** |
 | `stage` | `width`, `depth` and `height` in metres (default 3.66 × 3.66 LED floor). `origin` is the floor's reference point: `"downstage-centre"` or `"centre"`. `position` `[x,y]` is where that point sits in tracking coordinates and `rotation` is degrees anticlockwise seen from above; set them all with the **Floor** panel (see below) |
 | `transform` | Maps incoming axes onto stage axes. `x`, `y` and `z` each take a value such as `"x"`, `"-y"` or `"z"`. Also takes `scale` (for example `0.001` for mm) and `offset` `[x,y,z]` |
 | `mappings` | Which OSC addresses carry positions (see below) |

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseInputs, parsePlacement, updateBlockText, updateStageText } from '../bridge/stage-file.js';
+import { parseInputs, parseNetwork, parsePlacement, updateBlockText, updateStageText, updateValueText } from '../bridge/stage-file.js';
 
 const CONFIG = `{
   "oscPort": 9111,
@@ -62,4 +62,19 @@ test('saves the input selection into its own block, and keeps one input on', () 
   assert.throws(() => parseInputs({ osc: false, psn: false, freed: false }), /at least one/);
   assert.throws(() => parseInputs({ osc: 'yes', psn: true, freed: true }), /true or false/);
   assert.throws(() => parseInputs({ osc: true, psn: true }), /true or false/);
+});
+
+test('saves the input addresses from Settings, and rejects bad ones', () => {
+  const net = parseNetwork({ oscPort: 8000, psn: { group: ' 236.10.10.11 ', port: 56566 }, freed: { port: 40001 } });
+  assert.deepEqual(net, { oscPort: 8000, psn: { group: '236.10.10.11', port: 56566 }, freed: { port: 40001 } });
+  let next = updateValueText(CONFIG, 'oscPort', net.oscPort);
+  assert.equal(next, CONFIG.replace('9111', '8000')); // only the value changes
+  next = updateBlockText(next, 'psn', net.psn);
+  assert.deepEqual(JSON.parse(next).psn, net.psn);
+  const good = { oscPort: 9111, psn: { group: '236.10.10.10', port: 56565 }, freed: { port: 40000 } };
+  assert.throws(() => parseNetwork({ ...good, oscPort: 70000 }), /OSC port/);
+  assert.throws(() => parseNetwork({ ...good, freed: { port: '40000' } }), /FreeD port/);
+  assert.throws(() => parseNetwork({ ...good, psn: { group: '10.0.0.1', port: 56565 } }), /multicast/);
+  assert.throws(() => parseNetwork({ ...good, psn: { group: '236.10.10', port: 56565 } }), /multicast/);
+  assert.throws(() => parseNetwork({ ...good, freed: { port: 9111 } }), /own port/);
 });

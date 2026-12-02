@@ -28,7 +28,33 @@
     <button id="toggleFloor" title="Set the floor size and line it up with the real stage">Floor</button>
     <button id="toggleTable" title="Exact live values for every tracker">Table</button>
     <button id="toggleMonitor">OSC monitor</button>
+    <button id="toggleSettings" class="icon" title="Settings: input ports and addresses" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
   </header>
+
+  <aside id="settingsPanel" hidden>
+    <div class="floor-head">
+      <strong>Settings</strong>
+      <small>applied straight away, no restart</small>
+    </div>
+    <div class="floor-fields">
+      <label>OSC port <input id="setOscPort" type="number" min="1" max="65535" step="1"></label>
+    </div>
+    <div class="floor-fields">
+      <label>PSN group <input id="setPsnGroup" class="wide" type="text" inputmode="decimal" spellcheck="false"></label>
+      <label>port <input id="setPsnPort" type="number" min="1" max="65535" step="1"></label>
+    </div>
+    <div class="floor-fields">
+      <label>FreeD port <input id="setFreedPort" type="number" min="1" max="65535" step="1"></label>
+    </div>
+    <div class="floor-actions">
+      <span id="settingsState"></span>
+      <span class="spacer"></span>
+      <button id="settingsRevert">Revert</button>
+      <button id="settingsSave" class="primary">Save</button>
+    </div>
+  </aside>
 
   <aside id="floorPanel" hidden>
     <div class="floor-head">
