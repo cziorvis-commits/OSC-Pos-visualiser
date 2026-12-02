@@ -11,7 +11,7 @@ import { decode } from './osc.js';
 import * as freed from './freed.js';
 import * as psn from './psn.js';
 import { createMapper } from './mapper.js';
-import { INPUTS, parseInputs, parsePlacement, updateBlockText, updateStageText } from './stage-file.js';
+import { INPUTS, parseInputs, parseNetwork, parsePlacement, updateBlockText, updateStageText, updateValueText } from './stage-file.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const configPath = process.env.CONFIG || path.join(root, 'config.json');
@@ -32,6 +32,7 @@ fs.watchFile(configPath, { interval: 500 }, () => {
     mapper = createMapper(next);
     config = next;
     broadcast({ type: 'config', config: clientConfig() });
+    syncInputs();
     console.log('config.json reloaded');
   } catch (err) {
     console.error(`config.json not reloaded: ${err.message}`);
@@ -114,6 +115,22 @@ function saveInputs(body) {
   return inputs;
 }
 
+// POST /network { oscPort, psn: { group, port }, freed: { port } } from Settings -> config.json.
+// Applied straight away: each input whose address changed is rebound on the new one.
+function saveNetwork(body) {
+  const net = parseNetwork(body);
+  let text = fs.readFileSync(configPath, 'utf8');
+  text = updateValueText(text, 'oscPort', net.oscPort);
+  text = updateBlockText(text, 'psn', net.psn);
+  text = updateBlockText(text, 'freed', net.freed);
+  fs.writeFileSync(configPath, text);
+  config = { ...config, oscPort: net.oscPort, psn: { ...config.psn, ...net.psn }, freed: { ...config.freed, ...net.freed } };
+  broadcast({ type: 'config', config: clientConfig() });
+  syncInputs();
+  console.log(`Settings saved: OSC :${net.oscPort}, PSN ${net.psn.group}:${net.psn.port}, FreeD :${net.freed.port}`);
+  return net;
+}
+
 const server = http.createServer((req, res) => {
   const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (urlPath === '/stage' && req.method === 'POST') {
@@ -122,6 +139,10 @@ const server = http.createServer((req, res) => {
   }
   if (urlPath === '/inputs' && req.method === 'POST') {
     readJson(req, res, saveInputs);
+    return;
+  }
+  if (urlPath === '/network' && req.method === 'POST') {
+    readJson(req, res, saveNetwork);
     return;
   }
   const file = path.join(publicDir, urlPath === '/' ? 'index.html' : urlPath);
@@ -202,9 +223,6 @@ setInterval(() => {
   broadcastInputStatus();
 }, 1000);
 
-// ---- OSC over UDP ----
-const udp = dgram.createSocket('udp4');
-
 // OSC, PSN and FreeD all end up here as { address, args } messages. `src` is 'osc', 'psn'
 // or 'freed'. PSN and FreeD ids get a 'psn:' / 'freed:' prefix so PSN target 1, FreeD
 // camera 1 and OSC tracker 1 stay separate.
@@ -222,132 +240,117 @@ function handleMessage(msg, from, t, src) {
   });
 }
 
-udp.on('message', (buf, rinfo) => {
-  const t = Date.now();
-  countPacket('osc', rinfo.address, t);
-  if (!inputsOn().osc) return;
-  let messages;
-  try {
-    messages = decode(buf);
-  } catch (err) {
-    pendingRaw.push({ from: rinfo.address, address: '(undecodable)', args: [err.message], t, matched: false });
+// PSN (PosiStageNet): each tracker becomes a /psn/{id}/pos message, so it goes through the
+// same mappings, transform and monitor as OSC. Positions are passed on as sent: Naostage
+// Kratos sends Z-up (matching the stage axes), not the Y-up of the PSN spec.
+function receivePsn(packet, from, t) {
+  if (packet.kind === 'data') {
+    for (const { id, pos } of packet.trackers) {
+      handleMessage({ address: `/psn/${id}/pos`, args: [pos.x, pos.y, pos.z] }, from, t, 'psn');
+    }
     return;
   }
-  for (const msg of messages) handleMessage(msg, rinfo.address, t, 'osc');
-});
+  let changed = false;
+  for (const tr of packet.trackers) {
+    if (tr.name && psnNames[`psn:${tr.id}`] !== tr.name) {
+      psnNames[`psn:${tr.id}`] = tr.name;
+      changed = true;
+    }
+  }
+  if (changed) broadcast({ type: 'config', config: clientConfig() });
+}
 
-udp.on('error', (err) => {
-  // Keep PSN running even if OSC can't listen; the UI shows the error.
-  console.error(`Cannot listen for OSC on UDP ${config.oscPort}: ${err.message}`);
-  inputStats.osc.listening = false;
-  inputStats.osc.error = err.message;
-  udp.close();
-});
+// Turns one UDP packet into messages; throwing marks the packet undecodable in the monitor.
+const receivers = {
+  osc: (buf, from, t) => {
+    for (const msg of decode(buf)) handleMessage(msg, from, t, 'osc');
+  },
+  psn: (buf, from, t) => receivePsn(psn.decode(buf), from, t),
+  // FreeD: each camera becomes /freed/{id}/pos (x, y, z in metres, then pan, tilt, roll
+  // in degrees, zoom and focus).
+  freed: (buf, from, t) => {
+    for (const { id, pos, pan, tilt, roll, zoom, focus } of freed.decode(buf)) {
+      handleMessage({ address: `/freed/${id}/pos`, args: [pos.x, pos.y, pos.z, pan, tilt, roll, zoom, focus] }, from, t, 'freed');
+    }
+  },
+};
 
-// ---- PSN (PosiStageNet) over UDP multicast ----
-// Each PSN tracker becomes a /psn/{id}/pos message, so it goes through the same
-// mappings, transform and monitor as OSC. Positions are passed on as sent: Naostage
-// Kratos sends Z-up (matching the stage axes), not the Y-up of the PSN spec.
-// Changing the psn group or port needs a restart; switching it on/off doesn't.
-const psnConfig = psnSettings();
+// PSN only: join the multicast group on every IPv4 interface. Run every few seconds: an
+// interface that (re)connects later, such as the control Wi-Fi, loses or never had the
+// membership. Joining twice fails with EADDRINUSE, which just means we're already in.
 const psnErrors = new Map(); // interface address -> last join error, so each is logged once
-let psnSocket = null;
-let psnRejoin = null;
-
-// Join the group on every IPv4 interface. Run every few seconds: an interface that
-// (re)connects later, such as the control Wi-Fi, loses or never had the membership.
-// Joining twice fails with EADDRINUSE, which just means we're already in.
-function joinPsnGroup() {
+function joinPsnGroup(sock, group) {
   for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
     for (const a of addrs ?? []) {
       if (a.family !== 'IPv4' || a.internal) continue;
       try {
-        psnSocket.addMembership(psnConfig.group, a.address);
+        sock.addMembership(group, a.address);
         psnErrors.delete(a.address);
-        console.log(`PSN: joined ${psnConfig.group} on ${name} ${a.address}`);
+        console.log(`PSN: joined ${group} on ${name} ${a.address}`);
       } catch (err) {
         if (err.code === 'EADDRINUSE' || psnErrors.get(a.address) === err.message) continue;
         psnErrors.set(a.address, err.message);
-        console.error(`PSN: cannot join ${psnConfig.group} on ${name} ${a.address}: ${err.message}`);
+        console.error(`PSN: cannot join ${group} on ${name} ${a.address}: ${err.message}`);
       }
     }
   }
 }
 
-function startPsn() {
-  psnSocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-  psnSocket.on('message', (buf, rinfo) => {
+// ---- UDP inputs: one socket each for OSC, PSN (multicast) and FreeD ----
+// A new port or PSN group (from Settings or config.json) closes the socket and binds a new
+// one, so it needs no restart. One input failing to listen leaves the others running.
+const sockets = {}; // kind -> { sock, where, rejoin }
+
+const inputPort = (kind) => (kind === 'osc' ? config.oscPort : kind === 'psn' ? psnSettings().port : freedPort());
+const inputWhere = (kind) => (kind === 'psn' ? `${psnSettings().group}:${inputPort(kind)}` : `UDP 0.0.0.0:${inputPort(kind)}`);
+
+function startInput(kind) {
+  const old = sockets[kind];
+  if (old) {
+    clearInterval(old.rejoin);
+    try { old.sock.close(); } catch {} // already closed after an error
+  }
+  const where = inputWhere(kind);
+  const stats = inputStats[kind];
+  Object.assign(stats, { listening: false, error: null });
+  const sock = dgram.createSocket({ type: 'udp4', reuseAddr: kind === 'psn' });
+  const entry = { sock, where, rejoin: null };
+  sockets[kind] = entry;
+  sock.on('message', (buf, rinfo) => {
     const t = Date.now();
-    countPacket('psn', rinfo.address, t);
-    if (!inputsOn().psn) return;
-    let packet;
+    countPacket(kind, rinfo.address, t);
+    if (!inputsOn()[kind]) return;
     try {
-      packet = psn.decode(buf);
+      receivers[kind](buf, rinfo.address, t);
     } catch (err) {
-      pendingRaw.push({ from: rinfo.address, address: '(undecodable PSN)', args: [err.message], t, matched: false });
-      return;
+      pendingRaw.push({ from: rinfo.address, address: `(undecodable ${inputNames[kind]})`, args: [err.message], t, matched: false });
     }
-    if (packet.kind === 'data') {
-      for (const { id, pos } of packet.trackers) {
-        handleMessage({ address: `/psn/${id}/pos`, args: [pos.x, pos.y, pos.z] }, rinfo.address, t, 'psn');
-      }
-      return;
-    }
-    let changed = false;
-    for (const tr of packet.trackers) {
-      if (tr.name && psnNames[`psn:${tr.id}`] !== tr.name) {
-        psnNames[`psn:${tr.id}`] = tr.name;
-        changed = true;
-      }
-    }
-    if (changed) broadcast({ type: 'config', config: clientConfig() });
   });
-  psnSocket.on('error', (err) => {
-    // Keep OSC running even if PSN can't listen.
-    console.error(`PSN: cannot listen on UDP ${psnConfig.port}: ${err.message}`);
-    inputStats.psn.listening = false;
-    inputStats.psn.error = err.message;
-    clearInterval(psnRejoin);
-    psnSocket.close();
+  sock.on('error', (err) => {
+    clearInterval(entry.rejoin);
+    try { sock.close(); } catch {}
+    if (sockets[kind] !== entry) return; // an old socket, already replaced
+    console.error(`${inputNames[kind]}: cannot listen on ${where}: ${err.message}`);
+    Object.assign(stats, { listening: false, error: err.message });
   });
-  psnSocket.bind(psnConfig.port, '0.0.0.0', () => {
-    console.log(`Listening for PSN on ${psnConfig.group}:${psnConfig.port}`);
-    inputStats.psn.listening = true;
-    joinPsnGroup();
-    // Pick up interfaces that connect later, e.g. the control Wi-Fi joining after start-up.
-    psnRejoin = setInterval(joinPsnGroup, 5000);
+  sock.bind(inputPort(kind), '0.0.0.0', () => {
+    console.log(`Listening for ${inputNames[kind]} on ${where}`);
+    stats.listening = true;
+    if (kind !== 'psn') return;
+    const { group } = psnSettings();
+    psnErrors.clear();
+    joinPsnGroup(sock, group);
+    entry.rejoin = setInterval(() => joinPsnGroup(sock, group), 5000);
   });
 }
 
-// ---- FreeD over UDP ----
-// Each FreeD camera becomes a /freed/{id}/pos message (x, y, z in metres, then pan,
-// tilt, roll in degrees, zoom and focus), so it goes through the same mappings,
-// transform and monitor as OSC. Changing the port needs a restart.
-const freedSocket = dgram.createSocket('udp4');
-
-freedSocket.on('message', (buf, rinfo) => {
-  const t = Date.now();
-  countPacket('freed', rinfo.address, t);
-  if (!inputsOn().freed) return;
-  let cameras;
-  try {
-    cameras = freed.decode(buf);
-  } catch (err) {
-    pendingRaw.push({ from: rinfo.address, address: '(undecodable FreeD)', args: [err.message], t, matched: false });
-    return;
+// Rebind every input whose address changed, and retry any that failed to listen.
+function syncInputs() {
+  for (const kind of INPUTS) {
+    if (sockets[kind]?.where !== inputWhere(kind) || inputStats[kind].error) startInput(kind);
   }
-  for (const { id, pos, pan, tilt, roll, zoom, focus } of cameras) {
-    handleMessage({ address: `/freed/${id}/pos`, args: [pos.x, pos.y, pos.z, pan, tilt, roll, zoom, focus] }, rinfo.address, t, 'freed');
-  }
-});
-
-freedSocket.on('error', (err) => {
-  // Keep OSC and PSN running even if FreeD can't listen.
-  console.error(`FreeD: cannot listen on UDP ${freedPort()}: ${err.message}`);
-  inputStats.freed.listening = false;
-  inputStats.freed.error = err.message;
-  freedSocket.close();
-});
+  broadcastInputStatus();
+}
 
 // The menu bar app starts the bridge with a pipe on stdin: when the app quits or
 // crashes the pipe closes, and the bridge goes with it instead of lingering.
@@ -379,16 +382,7 @@ server.on('error', (err) => {
 });
 
 server.listen(config.httpPort, () => {
-  udp.bind(config.oscPort, '0.0.0.0', () => {
-    console.log(`Listening for OSC on UDP 0.0.0.0:${config.oscPort}`);
-    inputStats.osc.listening = true;
-  });
-  startPsn();
-  const port = freedPort();
-  freedSocket.bind(port, '0.0.0.0', () => {
-    console.log(`Listening for FreeD on UDP 0.0.0.0:${port}`);
-    inputStats.freed.listening = true;
-  });
+  for (const kind of INPUTS) startInput(kind);
   console.log(`Inputs: ${onOff(inputsOn())} (switch them in the UI)`);
   const ips = Object.values(os.networkInterfaces())
     .flat()

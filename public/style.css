@@ -77,7 +77,7 @@ button.active, button.primary { border-color: var(--accent); color: var(--accent
 button:disabled { opacity: 0.45; cursor: default; border-color: var(--line); }
 button.input:disabled { opacity: 1; cursor: not-allowed; }
 
-#floorPanel {
+#floorPanel, #settingsPanel {
   position: fixed;
   top: 52px; left: 12px;
   width: min(320px, calc(100vw - 24px));
@@ -87,7 +87,14 @@ button.input:disabled { opacity: 1; cursor: not-allowed; }
   border-radius: 8px;
   z-index: 2;
 }
-#floorPanel[hidden] { display: none; }
+#floorPanel[hidden], #settingsPanel[hidden] { display: none; }
+#settingsPanel { left: auto; right: 12px; z-index: 3; }
+.floor-head small { color: var(--muted); font-size: 12px; }
+.floor-fields input.wide { width: 120px; }
+button.icon { display: inline-flex; align-items: center; padding: 4px 6px; }
+/* Pinned to the top-right corner even when the header wraps onto two rows. */
+#status { padding-right: 52px; }
+#toggleSettings { position: absolute; top: 8px; right: 12px; }
 .floor-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
 .floor-fields { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .floor-fields label { color: var(--muted); font-size: 12px; }
@@ -103,9 +110,9 @@ button.input:disabled { opacity: 1; cursor: not-allowed; }
 #floorPanel .hint { margin: 8px 0; color: var(--muted); font-size: 12px; }
 #floorPanel kbd { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
 .floor-actions { display: flex; gap: 8px; align-items: center; }
-#floorState { color: var(--muted); font-size: 12px; }
-#floorState.dirty { color: var(--warn); }
-#floorState.error { color: var(--bad); }
+#floorState, #settingsState { color: var(--muted); font-size: 12px; }
+#floorState.dirty, #settingsState.dirty { color: var(--warn); }
+#floorState.error, #settingsState.error { color: var(--bad); }
 
 #table {
   position: fixed;
